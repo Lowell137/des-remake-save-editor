@@ -242,6 +242,22 @@ fn last_save_file() -> Option<std::path::PathBuf> {
     )
 }
 
+/// A path for display: the user's home folder becomes `~`, so screenshots of
+/// the editor do not show the Windows user name.
+fn display_path(path: &str) -> String {
+    if let Some(home) = std::env::var_os("USERPROFILE").and_then(|h| h.into_string().ok())
+        && !home.is_empty()
+        && path
+            .get(..home.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(&home))
+        && let Some(rest) = path.get(home.len()..)
+        && rest.starts_with(['\\', '/'])
+    {
+        return format!("~{rest}");
+    }
+    path.to_string()
+}
+
 fn remembered_save() -> Option<String> {
     let text = std::fs::read_to_string(last_save_file()?).ok()?;
     let path = text.trim().to_string();
@@ -1492,12 +1508,12 @@ fn apply_edit(
 fn load_into(win: &MainWindow, path: &str, sess: &Shared) -> Result<(), String> {
     let data = load_save(path)?;
     refresh_view(win, &data)?; // validates that this is a save we understand
-    win.set_save_path(SharedString::from(path));
+    win.set_save_path(SharedString::from(display_path(path)));
     win.set_loaded(true);
     win.set_dirty(false);
     win.set_inv_sel_key(-1);
     win.set_box_sel_key(-1);
-    win.set_status(format!("Loaded: {path} ({} bytes)", data.len()).into());
+    win.set_status(format!("Loaded: {} ({} bytes)", display_path(path), data.len()).into());
     remember_save(path);
     *sess.borrow_mut() = Session {
         data,
@@ -1522,7 +1538,7 @@ fn save_current(win: &MainWindow, sess: &Shared) {
             s.data = out;
             s.dirty = false;
             win.set_dirty(false);
-            win.set_status(format!("Saved {path} (old file kept as .bak)").into());
+            win.set_status(format!("Saved {} (old file kept as .bak)", display_path(&path)).into());
         }
         Err(e) => show_error(win, "SAVE FAILED", &e),
     }
@@ -2106,7 +2122,7 @@ fn gui_main(path: Option<String>, tab: Option<i32>) -> Result<(), String> {
     match &path {
         Some(p) => {
             if let Err(e) = load_into(&window, p, &sess) {
-                window.set_status(format!("Could not open {p}: {e}").into());
+                window.set_status(format!("Could not open {}: {e}", display_path(p)).into());
             }
         }
         None => window.set_status("Open save: pick a decrypted USR-DATA file to start.".into()),
