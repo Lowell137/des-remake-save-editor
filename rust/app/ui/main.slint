@@ -1,0 +1,1502 @@
+export struct StatRow {
+    label: string,
+    value: int,
+}
+
+export struct ItemRow {
+    key: int,          // inventory record NN / storage box slot
+    slot: int,
+    name: string,
+    kind: string,
+    item-id: int,
+    qty: string,
+    durability: string,
+    icon: image,
+    has-icon: bool,
+}
+
+export struct TendencyRow {
+    label: string,
+    black-white: string,
+    left-right: string,
+}
+
+export struct ItemCell {
+    name: string,
+    kind: string,
+    id: int,
+    icon: image,
+    present: bool,
+    has-icon: bool,
+    owned: string,     // "owned · <durability>" / "learned" / ""
+    selected: bool,
+}
+
+export struct CatalogRow {
+    c0: ItemCell,
+    c1: ItemCell,
+    c2: ItemCell,
+    c3: ItemCell,
+    c4: ItemCell,
+    c5: ItemCell,
+}
+
+// ---------------------------------------------------------------- palette
+global Theme {
+    // colors copied from KytyPS5 launcher-windows/Theme.xaml
+    out property <color> window: #101012;        // WindowBrush
+    out property <color> sidebar: #16161A;       // SidebarBrush
+    out property <color> bar: #141417;           // BarBrush
+    out property <color> card: #18181C;          // CardBrush
+    out property <color> input: #222228;         // InputBrush
+    out property <color> input-hover: #2A2A31;   // InputHoverBrush
+    out property <color> border: #2E2E35;        // BorderBrush
+    out property <color> border-hover: #4A4A55;  // BorderHoverBrush
+    out property <color> text: #E8E5DF;          // TextBrush
+    out property <color> text-dim: #9A968F;      // TextDimBrush
+    out property <color> text-faint: #6B6863;    // TextFaintBrush
+    out property <color> gold: #C9A45C;          // GoldBrush
+    out property <color> good: #86B36F;          // GoodBrush
+    out property <color> bad: #D2604F;           // BadBrush
+    out property <color> play: #8E1B1B;          // PlayBrush
+    out property <color> play-hover: #AD2626;    // PlayHoverBrush
+    out property <color> play-pressed: #6C1414;  // PlayPressedBrush
+    out property <color> play-border: #B8473F;   // PlayButton border
+    out property <color> nav-hover: #1D1D22;     // NavItem hover
+    out property <color> pressed: #1C1C21;       // FlatButton pressed
+    // names kept for the rest of this file
+    out property <color> gold-bright: #C9A45C;
+    out property <color> gold-dim: #4A4A55;
+    out property <color> ink: #E8E5DF;
+    out property <color> ink-hot: #E8E5DF;
+    out property <color> muted: #9A968F;
+}
+
+// ---------------------------------------------------------------- button
+// FlatButton (outlined, "Precompile shaders") / PlayButton (danger, red "PLAY") /
+// selected toggle (primary: gold border + gold text, like the selected nav item).
+component GoldButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary: false;
+    in property <bool> small: false;
+    in property <bool> large: false;
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: danger && large ? 46px : large ? 34px : small ? 26px : 30px;
+    min-width: danger && large ? 180px : large ? 120px : small ? 64px : 0px;
+    background: danger ? (hit.pressed ? Theme.play-pressed : hit.has-hover ? Theme.play-hover : Theme.play)
+              : hit.pressed ? Theme.pressed
+              : hit.has-hover ? Theme.input-hover
+              : primary ? Theme.nav-hover : Theme.input;
+    border-width: 1px;
+    border-color: danger ? Theme.play-border
+                : hit.has-hover || primary ? Theme.gold : Theme.border-hover;
+    border-radius: 3px;
+    animate background { duration: 110ms; }
+    animate border-color { duration: 110ms; }
+
+    HorizontalLayout {
+        padding-left: root.small ? 12px : 16px;
+        padding-right: root.small ? 12px : 16px;
+        Text {
+            text: root.text;
+            color: danger ? #FFFFFF : primary ? Theme.gold : Theme.text;
+            font-family: danger && large ? "Georgia" : "Segoe UI";
+            font-size: danger && large ? 19px : large ? 13px : small ? 11.5px : 12.5px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ---------------------------------------------------------------- window chrome
+component ChromeButton inherits Rectangle {
+    in property <bool> close: false;
+    callback clicked();
+
+    width: 46px;
+    border-top-right-radius: root.close ? 8px : 0px;
+    background: hit.pressed ? (root.close ? #C42E22 : Theme.pressed)
+              : hit.has-hover ? (root.close ? #E81123 : Theme.input-hover)
+              : #0000;
+    animate background { duration: 110ms; }
+
+    property <color> ink: root.close && hit.has-hover ? #FFF4EC
+                        : hit.has-hover ? Theme.ink-hot
+                        : root.close ? #D9B9AF : Theme.ink;
+
+    // Windows caption-button glyphs (Segoe Fluent Icons, built into Windows 11)
+    property <string> glyph: root.close ? "\u{E8BB}" : "\u{E921}";
+
+    Text {
+        text: root.glyph;
+        font-family: "Segoe Fluent Icons";
+        font-size: 11px;
+        color: root.ink;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ---------------------------------------------------------------- item card
+component ItemCard inherits Rectangle {
+    in property <ItemCell> cell;
+    callback picked(string, int, bool);   // kind, id, toggle (Ctrl/Shift held)
+    callback activated();                 // double-click: add the selection
+    out property <bool> hovered: hit.has-hover;
+    property <bool> toggle;
+
+    min-height: 100px;
+    border-width: 1px;
+    border-color: root.cell.selected ? Theme.gold : root.hovered ? Theme.border-hover : Theme.border;
+    background: hit.pressed ? Theme.pressed : root.cell.selected ? Theme.input : root.hovered ? Theme.nav-hover : Theme.card;
+    border-radius: 3px;
+    animate background { duration: 100ms; }
+
+    VerticalLayout {
+        padding: 6px;
+        spacing: 2px;
+        alignment: center;
+        Rectangle {
+            height: 44px;
+            if root.cell.has-icon: Image {
+                source: root.cell.icon;
+                width: 100%; height: 100%;
+                image-fit: contain;
+            }
+            if !root.cell.has-icon: Text {
+                text: "?";
+                color: Theme.text-faint;
+                font-size: 22px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: root.cell.name;
+            color: root.cell.selected ? Theme.gold : root.hovered ? Theme.ink-hot : Theme.ink;
+            font-size: 11px;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+        Text {
+            text: root.cell.owned;
+            color: Theme.good;
+            font-size: 10px;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
+                root.toggle = event.modifiers.control || event.modifiers.shift;
+            }
+        }
+        clicked => {
+            if root.cell.present {
+                root.picked(root.cell.kind, root.cell.id, root.toggle);
+            }
+        }
+        double-clicked => {
+            if root.cell.present {
+                root.picked(root.cell.kind, root.cell.id, false);
+                root.activated();
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- scroll bar
+// Mirrors and drives a Flickable's content-y (ADR-013). The TouchArea covers the
+// whole track and never moves, so drag deltas are stable.
+component GoldScrollBar inherits Rectangle {
+    in-out property <length> pos;        // the Flickable's content-y (0 or negative)
+    in property <length> content-h;
+    in property <length> view-h;
+
+    property <length> max-off: max(0px, root.content-h - root.view-h);
+    property <length> thumb-h: max(30px, root.height * min(1, root.view-h / max(1px, root.content-h)));
+    property <length> travel: max(1px, root.height - root.thumb-h);
+    property <length> thumb-y: root.max-off > 0px ? (-root.pos / root.max-off) * root.travel : 0px;
+    property <length> grab-y;
+    property <length> grab-off;
+
+    width: 9px;
+    background: transparent;
+    border-radius: 4px;
+
+    thumb := Rectangle {
+        visible: root.max-off > 0px;
+        y: root.thumb-y;
+        height: root.thumb-h;
+        x: 2px;
+        width: parent.width - 4px;
+        background: track.pressed || (track.has-hover && track.mouse-y >= root.thumb-y && track.mouse-y <= root.thumb-y + root.thumb-h)
+            ? #4C4C56 : #34343C;
+        border-radius: 4px;
+    }
+
+    track := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left && root.max-off > 0px {
+                if self.mouse-y < root.thumb-y || self.mouse-y > root.thumb-y + root.thumb-h {
+                    // jump so the thumb centres on the pointer, then keep dragging from there
+                    root.pos = -clamp((self.mouse-y - root.thumb-h / 2) * root.max-off / root.travel, 0px, root.max-off);
+                }
+                root.grab-y = self.mouse-y;
+                root.grab-off = -root.pos;
+            }
+        }
+        moved => {
+            root.pos = -clamp(root.grab-off + (self.mouse-y - root.grab-y) * root.max-off / root.travel, 0px, root.max-off);
+        }
+        scroll-event(event) => {
+            // same sign convention as Flickable: content-y += delta-y
+            root.pos = clamp(root.pos + event.delta-y, -root.max-off, 0px);
+            return accept;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- stepper
+component StepButton inherits Rectangle {
+    in property <bool> plus: false;
+    out property <bool> hovered: hit.has-hover;
+    callback clicked();
+
+    width: 24px;
+    background: hit.pressed ? Theme.pressed : hit.has-hover ? Theme.input-hover : transparent;
+    animate background { duration: 100ms; }
+
+    // glyphs drawn as vectors: font-independent, pixel-centered
+    property <color> ink: hit.has-hover ? Theme.gold : Theme.text-dim;
+    Rectangle {
+        width: 10px;
+        height: 1.5px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: root.ink;
+    }
+    if root.plus: Rectangle {
+        width: 1.5px;
+        height: 10px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: root.ink;
+    }
+
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component StatStepper inherits Rectangle {
+    in-out property <int> value;
+    in property <int> index;
+    callback step(int, int);
+
+    // one box: [ value | - | + ]
+    width: 96px;
+    height: 26px;
+    background: Theme.input;
+    border-width: 1px;
+    border-color: Theme.border-hover;
+    border-radius: 3px;
+    clip: true;
+
+    HorizontalLayout {
+        padding: 1px;
+        spacing: 0px;
+        Text {
+            width: 45px;
+            text: root.value;
+            color: Theme.ink;
+            font-size: 13px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Rectangle { width: 1px; background: Theme.border-hover; }
+        StepButton { clicked => { root.step(root.index, -1); } }
+        Rectangle { width: 1px; background: Theme.border-hover; }
+        StepButton { plus: true; clicked => { root.step(root.index, 1); } }
+    }
+}
+
+// ---------------------------------------------------------------- editable field
+// Commits on Enter or when focus leaves; always shows the save's value afterwards,
+// so a rejected input snaps back.
+component EditField inherits Rectangle {
+    in property <string> value;
+    in property <bool> numeric: false;
+    callback commit(string);
+
+    height: 26px;
+    background: Theme.input;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.gold : Theme.border-hover;
+    border-radius: 3px;
+    clip: true;
+    animate border-color { duration: 110ms; }
+
+    changed value => { input.text = root.value; }
+
+    input := TextInput {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        text: root.value;
+        color: Theme.text;
+        font-size: 13px;
+        vertical-alignment: center;
+        single-line: true;
+        input-type: root.numeric ? InputType.number : InputType.text;
+        accepted => {
+            if self.text != root.value { root.commit(self.text); }
+            self.text = root.value;
+            self.clear-focus();
+        }
+        changed has-focus => {
+            if !self.has-focus && self.text != root.value {
+                root.commit(self.text);
+                self.text = root.value;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- chevron button
+component ArrowButton inherits Rectangle {
+    in property <bool> right: false;
+    callback clicked();
+
+    width: 24px;
+    height: 26px;
+    background: hit.pressed ? Theme.pressed : hit.has-hover ? Theme.input-hover : Theme.input;
+    border-width: 1px;
+    border-color: hit.has-hover ? Theme.gold : Theme.border-hover;
+    border-radius: 3px;
+    animate background { duration: 100ms; }
+
+    Path {
+        width: 6px;
+        height: 10px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        commands: root.right ? "M 0 0 L 6 5 L 0 10" : "M 6 0 L 0 5 L 6 10";
+        stroke: hit.has-hover ? Theme.gold : Theme.text-dim;
+        stroke-width: 1.5px;
+    }
+
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ---------------------------------------------------------------- form row
+component FormRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <length> label-width: 72px;
+    spacing: 8px;
+    height: 32px;
+    Text {
+        text: root.label;
+        color: Theme.text-dim;
+        font-size: 13px;
+        width: root.label-width;
+        vertical-alignment: center;
+    }
+    @children
+}
+
+// ---------------------------------------------------------------- launcher bits
+component NavItem inherits Rectangle {
+    in property <string> text;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 44px;
+    background: root.active ? Theme.input : hit.has-hover ? Theme.nav-hover : transparent;
+
+    Rectangle {
+        x: 0; y: 0; width: 3px; height: parent.height;
+        background: root.active ? Theme.gold : transparent;
+    }
+    Text {
+        x: 24px; y: 0; height: parent.height;
+        text: root.text;
+        color: root.active ? Theme.gold : hit.has-hover ? Theme.text : Theme.text-dim;
+        font-size: 14.5px;
+        vertical-alignment: center;
+    }
+
+    hit := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component CheckLine inherits Rectangle {
+    in property <string> text;
+    in property <bool> ok: true;
+
+    height: 22px;
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            text: root.ok ? "✓" : "…";
+            color: root.ok ? Theme.good : Theme.text-dim;
+            font-size: 12px;
+            width: 14px;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.text;
+            color: Theme.text-dim;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+component InfoLine inherits Rectangle {
+    in property <string> key;
+    in property <string> value;
+
+    height: 20px;
+    HorizontalLayout {
+        spacing: 6px;
+        Text {
+            text: root.key;
+            color: Theme.text-dim;
+            font-size: 12px;
+            width: 96px;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.value;
+            color: Theme.text;
+            font-size: 12px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+}
+
+component Panel inherits Rectangle {
+    in property <string> title;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: 4px;
+
+    VerticalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        padding-top: 14px;
+        padding-bottom: 14px;
+        spacing: 6px;
+        Text {
+            text: root.title;
+            color: Theme.gold;
+            font-family: "Georgia";
+            font-size: 16px;
+        }
+        @children
+    }
+}
+
+// ---------------------------------------------------------------- text field
+component SearchField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    callback edited();
+
+    width: 250px;
+    height: 30px;
+    background: Theme.input;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.gold : Theme.border-hover;
+    border-radius: 3px;
+    clip: true;
+    animate border-color { duration: 110ms; }
+
+    Text {
+        visible: root.text == "";
+        x: 9px;
+        y: 0;
+        width: parent.width - 18px;
+        height: parent.height;
+        text: root.placeholder;
+        color: Theme.text-faint;
+        font-size: 13px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    input := TextInput {
+        x: 9px;
+        y: 0;
+        width: parent.width - 18px;
+        height: parent.height;
+        text <=> root.text;
+        color: Theme.text;
+        font-size: 13px;
+        vertical-alignment: center;
+        single-line: true;
+        edited => { root.edited(); }
+    }
+}
+
+// ---------------------------------------------------------------- list filter bar
+component FilterBar inherits HorizontalLayout {
+    in-out property <string> search;
+    in-out property <string> kind: "All";
+    callback changed();
+    spacing: 6px;
+    SearchField {
+        text <=> root.search;
+        placeholder: "Search";
+        edited => { root.changed(); }
+    }
+    GoldButton { text: "All"; small: true; primary: root.kind == "All"; clicked => { root.kind = "All"; root.changed(); } }
+    GoldButton { text: "Weapon"; small: true; primary: root.kind == "Weapon"; clicked => { root.kind = "Weapon"; root.changed(); } }
+    GoldButton { text: "Armor"; small: true; primary: root.kind == "Armor"; clicked => { root.kind = "Armor"; root.changed(); } }
+    GoldButton { text: "Ring"; small: true; primary: root.kind == "Ring"; clicked => { root.kind = "Ring"; root.changed(); } }
+    GoldButton { text: "Good"; small: true; primary: root.kind == "Good"; clicked => { root.kind = "Good"; root.changed(); } }
+    Rectangle { }
+}
+
+// ---------------------------------------------------------------- item list (inventory / storage)
+component ItemList inherits VerticalLayout {
+    in property <[ItemRow]> rows;
+    in property <int> selected-key: -1;
+    in property <string> empty-text: "Nothing here.";
+    callback picked(ItemRow);
+    spacing: 4px;
+
+    public function to-top() { flick.content-y = 0px; }
+
+    HorizontalLayout {
+        vertical-stretch: 0;
+        padding-left: 10px;
+        spacing: 6px;
+        Text { text: "Slot"; color: Theme.text-faint; font-size: 11px; width: 44px; }
+        Rectangle { width: 26px; }
+        Text { text: "Item"; color: Theme.text-faint; font-size: 11px; width: 300px; }
+        Text { text: "Type"; color: Theme.text-faint; font-size: 11px; width: 70px; }
+        Text { text: "ID"; color: Theme.text-faint; font-size: 11px; width: 76px; }
+        Text { text: "Qty"; color: Theme.text-faint; font-size: 11px; width: 52px; }
+        Text { text: "Durability"; color: Theme.text-faint; font-size: 11px; width: 90px; }
+        Rectangle { }
+    }
+    Rectangle {
+        vertical-stretch: 1;
+        flick := Flickable {
+            x: 0; y: 0;
+            width: parent.width - 14px;
+            height: parent.height;
+            mouse-drag-pan-enabled: false;
+            VerticalLayout {
+                width: flick.width;
+                spacing: 2px;
+                alignment: start;
+                for item[i] in root.rows: Rectangle {
+                    height: 30px;
+                    property <bool> sel: item.key == root.selected-key;
+                    background: sel ? Theme.input : row-hit.has-hover ? Theme.nav-hover : Math.mod(i, 2) == 0 ? Theme.card : Theme.sidebar;
+                    Rectangle { x: 0; y: 0; width: 3px; height: 100%; background: sel ? Theme.gold : transparent; }
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 6px;
+                        spacing: 6px;
+                        Text { text: item.slot; color: Theme.text-dim; width: 44px; vertical-alignment: center; }
+                        Rectangle {
+                            width: 26px;
+                            if item.has-icon: Image {
+                                source: item.icon;
+                                width: 24px; height: 24px;
+                                image-fit: contain;
+                            }
+                        }
+                        Text { text: item.name; color: sel ? Theme.gold : Theme.text; width: 300px; vertical-alignment: center; overflow: elide; }
+                        Text { text: item.kind; color: Theme.text-dim; width: 70px; vertical-alignment: center; overflow: elide; }
+                        Text { text: item.item-id; color: Theme.text-faint; width: 76px; vertical-alignment: center; overflow: elide; }
+                        Text { text: "x" + item.qty; color: Theme.text-dim; width: 52px; vertical-alignment: center; overflow: elide; }
+                        Text { text: item.durability; color: Theme.text-faint; width: 90px; vertical-alignment: center; overflow: elide; }
+                        Rectangle { }
+                    }
+                    row-hit := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.picked(item); }
+                    }
+                }
+            }
+        }
+        if root.rows.length == 0: Text {
+            x: 0; y: 24px;
+            width: parent.width - 14px;
+            text: root.empty-text;
+            color: Theme.text-dim;
+            font-size: 12px;
+            horizontal-alignment: center;
+        }
+        GoldScrollBar {
+            x: parent.width - 9px; y: 0;
+            height: parent.height;
+            pos <=> flick.content-y;
+            content-h: flick.content-height;
+            view-h: flick.height;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- staged number input
+component NumberBox inherits Rectangle {
+    in-out property <string> text;
+    in property <bool> decimal: false;
+    callback accepted();
+    callback edited(string);
+    height: 30px;
+    background: Theme.input;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.gold : Theme.border-hover;
+    border-radius: 3px;
+    clip: true;
+    input := TextInput {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        text <=> root.text;
+        color: Theme.ink;
+        font-size: 12px;
+        vertical-alignment: center;
+        single-line: true;
+        input-type: root.decimal ? InputType.decimal : InputType.number;
+        accepted => { root.accepted(); }
+        edited => { root.edited(self.text); }
+    }
+}
+
+// ---------------------------------------------------------------- selected-entry editor
+component EditBar inherits Rectangle {
+    in property <string> label;
+    in property <bool> active;
+    in property <string> qty-hint: "Quantity";
+    in-out property <string> qty;
+    in-out property <string> dur;
+    callback apply();
+    height: 52px;
+    background: Theme.card;
+    border-width: 1px;
+    border-color: root.active ? Theme.border-hover : Theme.border;
+    border-radius: 4px;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 10px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 8px;
+        Text {
+            text: root.active ? root.label : "Select a row to edit it.";
+            color: root.active ? Theme.gold : Theme.text-dim;
+            font-size: 13px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Rectangle { }
+        Text { text: root.qty-hint; color: Theme.text-dim; font-size: 12px; vertical-alignment: center; }
+        NumberBox { width: 80px; text <=> root.qty; accepted => { if root.active { root.apply(); } } }
+        Text { text: "Durability"; color: Theme.text-dim; font-size: 12px; vertical-alignment: center; }
+        NumberBox { width: 100px; text <=> root.dur; accepted => { if root.active { root.apply(); } } }
+        GoldButton {
+            text: "Apply";
+            small: true;
+            primary: root.active;
+            clicked => { if root.active { root.apply(); } }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- window
+export component MainWindow inherits Window {
+    in-out property <[StatRow]> stats-left;
+    in-out property <[StatRow]> stats-right;
+    in-out property <[ItemRow]> items;
+    in-out property <[ItemRow]> box-items;
+    in-out property <[TendencyRow]> tendency;
+    in-out property <string> tendency-error;
+    in-out property <int> inv-total: 0;
+    in-out property <int> box-total: 0;
+    in-out property <string> inv-info;
+    in-out property <string> box-info;
+    in-out property <string> inv-search;
+    in-out property <string> inv-kind: "All";
+    in-out property <string> box-search;
+    in-out property <string> box-kind: "All";
+    in-out property <int> inv-sel-key: -1;
+    in-out property <int> inv-sel-slot: -1;
+    in-out property <string> inv-sel-label;
+    in-out property <string> inv-qty;
+    in-out property <string> inv-dur;
+    in-out property <int> box-sel-key: -1;
+    in-out property <string> box-sel-label;
+    in-out property <string> box-qty;
+    in-out property <string> box-dur;
+    in-out property <string> char-name: "—";
+    in-out property <int> soul-level: 0;
+    in-out property <int> souls: 0;
+    in-out property <string> souls-text: "0";
+    in-out property <string> char-class: "";
+    in-out property <string> char-gender: "";
+    in-out property <string> hp-text: "0";
+    in-out property <string> mp-text: "0";
+    in-out property <string> st-text: "0";
+    in-out property <string> status: "Ready";
+    in-out property <string> save-path: "—";
+    in-out property <int> active-tab: 0;
+    in-out property <string> search: "";
+    in-out property <string> item-kind: "All";
+    in-out property <[CatalogRow]> catalog-rows;
+    in-out property <string> selected-name: "";
+    in-out property <string> selected-kind: "";
+    in-out property <int> selected-id: 0;
+    in-out property <bool> has-selection: false;
+    in-out property <int> variant-index: 0;
+    in-out property <int> variant-count: 0;
+    in-out property <int> selection-count: 0;
+    in-out property <bool> has-magic-selection: false;
+    in-out property <int> listed-count: 0;
+    in-out property <bool> hide-junk: true;
+    in-out property <bool> hide-owned: false;
+    in-out property <string> add-dest: "Inventory";
+    in-out property <string> add-qty: "1";
+    in-out property <string> add-dur: "";
+    in-out property <bool> dirty: false;
+    in-out property <bool> loaded: false;
+    // in-app modal (native message boxes stay invisible under this frameless window)
+    in-out property <bool> modal-open: false;
+    in-out property <string> modal-title;
+    in-out property <string> modal-text;
+    in-out property <string> modal-confirm: "OK";
+    in-out property <bool> modal-danger: false;
+    in-out property <bool> modal-has-cancel: false;
+
+    callback open-save();
+    callback save-save();
+    callback select-item(string, int, bool);
+    callback add-selected();
+    callback add-all();
+    callback forget-spells();
+    callback cycle-variant(int);
+    callback filter-items();
+    callback step-stat(int, int);
+    callback lists-filter();
+    callback apply-tendency();
+    callback revert-tendency();
+    callback edit-tendency(int, int, string);
+    callback apply-inv(int, string, string);
+    callback apply-box(int, string, string);
+    callback commit-name(string);
+    callback commit-souls(string);
+    callback commit-pool(string, string);
+    callback step-class(int);
+    callback set-gender(string);
+    callback minimize-window();
+    callback close-window();
+    callback modal-accept();
+    callback modal-dismiss();
+
+    title: "Demon's Souls Remake";
+    icon: @image-url("../assets/app-icon.png");
+    no-frame: true;
+    width: 1100px;
+    height: 680px;
+    default-font-family: "Segoe UI";
+    default-font-size: 13px;
+    background: Theme.window;
+
+    VerticalLayout {
+        x: 0; y: 0; width: 100%; height: 100%;
+
+        // top bar doubles as the custom title bar
+        WindowMoveArea {
+            height: 32px;
+            Rectangle {
+                width: 100%; height: 100%;
+                background: Theme.bar;
+                border-top-left-radius: 8px;
+                border-top-right-radius: 8px;
+                clip: true;
+                Rectangle { x: 0; y: parent.height - 1px; width: 100%; height: 1px; background: Theme.border; }
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 0px;
+                    padding-top: 0px;
+                    padding-bottom: 0px;
+                    spacing: 0px;
+                    Text {
+                        text: "Demon's Souls Remake";
+                        color: Theme.gold;
+                        font-family: "Georgia";
+                        font-size: 13px;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "  Save Editor";
+                        color: Theme.text-dim;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { }
+                    if root.dirty: Text {
+                        text: "●  Unsaved changes";
+                        color: Theme.gold;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    if root.dirty: Rectangle { width: 22px; }
+                    Text {
+                        text: "Souls  " + root.souls-text;
+                        color: Theme.text;
+                        font-size: 13px;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Rectangle { width: 12px; }
+                    ChromeButton { clicked => { root.minimize-window(); } }
+                    ChromeButton { close: true; clicked => { root.close-window(); } }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            // left rail: launcher sidebar (232px, SidebarBrush, 1px right border)
+            Rectangle {
+                width: 232px;
+                background: Theme.sidebar;
+                Rectangle { x: parent.width - 1px; y: 0; width: 1px; height: 100%; background: Theme.border; }
+                VerticalLayout {
+                    padding-bottom: 22px;
+                    spacing: 0px;
+
+                    VerticalLayout {
+                        spacing: 0px;
+                        NavItem { text: "Character"; active: root.active-tab == 0; clicked => { root.active-tab = 0; } }
+                        NavItem { text: "Inventory"; active: root.active-tab == 1; clicked => { root.active-tab = 1; } }
+                        NavItem { text: "Storage"; active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
+                        NavItem { text: "Add Items"; active: root.active-tab == 2; clicked => { root.active-tab = 2; } }
+                        NavItem { text: "Tendency"; active: root.active-tab == 4; clicked => { root.active-tab = 4; } }
+                    }
+                    Rectangle { }
+                    Text {
+                        x: 24px;
+                        width: parent.width - 42px;
+                        text: "Close the game before editing the save.";
+                        color: Theme.text-faint;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // content
+            Rectangle {
+                clip: true;
+                if root.active-tab == 0: VerticalLayout {
+                    padding-left: 32px;
+                    padding-right: 32px;
+                    padding-top: 24px;
+                    padding-bottom: 16px;
+                    spacing: 12px;
+                    alignment: start;
+
+                    // hero banner
+                    Rectangle {
+                        height: 92px;
+                        border-radius: 4px;
+                        clip: true;
+                        Image {
+                            x: 0; y: 0; width: 100%; height: 100%;
+                            source: @image-url("../assets/background.jpg");
+                            image-fit: cover;
+                            opacity: 0.95;
+                        }
+                        Rectangle {
+                            x: 0; y: 0; width: 100%; height: 100%;
+                            background: @linear-gradient(180deg, #10101220 0%, #10101260 55%, #101012FF 100%);
+                        }
+                        VerticalLayout {
+                            padding-left: 22px;
+                            padding-bottom: 14px;
+                            alignment: end;
+                            Text {
+                                text: root.loaded ? root.char-name + "  ·  " + root.char-class + "  ·  SL " + root.soul-level : "No save open";
+                                color: #FFFFFF;
+                                font-family: "Georgia";
+                                font-size: 22px;
+                            }
+                        }
+                    }
+
+                    // row 1: attributes + identity
+                    HorizontalLayout {
+                        spacing: 14px;
+                        Panel {
+                            title: "Attributes";
+                            width: 530px;
+                            HorizontalLayout {
+                                spacing: 14px;
+                                VerticalLayout {
+                                    width: 240px;
+                                    spacing: 4px;
+                                    for row[i] in root.stats-left: Rectangle {
+                                        height: 32px;
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Text {
+                                                text: row.label;
+                                                color: Theme.text;
+                                                font-size: 13px;
+                                                width: 118px;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                            StatStepper {
+                                                value: row.value;
+                                                index: i;
+                                                step(idx, d) => { root.step-stat(idx, d); }
+                                            }
+                                        }
+                                    }
+                                }
+                                VerticalLayout {
+                                    width: 240px;
+                                    spacing: 4px;
+                                    for row[i] in root.stats-right: Rectangle {
+                                        height: 32px;
+                                        HorizontalLayout {
+                                            spacing: 6px;
+                                            Text {
+                                                text: row.label;
+                                                color: Theme.text;
+                                                font-size: 13px;
+                                                width: 118px;
+                                                vertical-alignment: center;
+                                                overflow: elide;
+                                            }
+                                            StatStepper {
+                                                value: row.value;
+                                                index: i + 4;
+                                                step(idx, d) => { root.step-stat(idx, d); }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Panel {
+                            title: "Identity";
+                            VerticalLayout {
+                                spacing: 4px;
+                                FormRow {
+                                    label: "Name";
+                                    EditField { value: root.char-name; commit(t) => { root.commit-name(t); } }
+                                }
+                                FormRow {
+                                    label: "Class";
+                                    ArrowButton { clicked => { root.step-class(-1); } }
+                                    Rectangle {
+                                        height: 26px;
+                                        background: Theme.input;
+                                        border-width: 1px;
+                                        border-color: Theme.border-hover;
+                                        border-radius: 3px;
+                                        Text {
+                                            text: root.char-class == "" ? "—" : root.char-class;
+                                            color: Theme.text;
+                                            font-size: 13px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    ArrowButton { right: true; clicked => { root.step-class(1); } }
+                                }
+                                FormRow {
+                                    label: "Gender";
+                                    GoldButton {
+                                        text: "Male";
+                                        small: true;
+                                        primary: root.char-gender == "Male";
+                                        clicked => { root.set-gender("Male"); }
+                                    }
+                                    GoldButton {
+                                        text: "Female";
+                                        small: true;
+                                        primary: root.char-gender == "Female";
+                                        clicked => { root.set-gender("Female"); }
+                                    }
+                                }
+                                FormRow {
+                                    label: "Souls";
+                                    EditField { value: root.souls-text; numeric: true; commit(t) => { root.commit-souls(t); } }
+                                }
+                            }
+                        }
+                    }
+
+                    // row 2: vitals + save state
+                    HorizontalLayout {
+                        spacing: 14px;
+                        Panel {
+                            title: "HP / MP / Stamina";
+                            width: 530px;
+                            HorizontalLayout {
+                                spacing: 14px;
+                                FormRow {
+                                    label: "HP";
+                                    label-width: 28px;
+                                    EditField { width: 92px; value: root.hp-text; numeric: true; commit(t) => { root.commit-pool("hp", t); } }
+                                }
+                                FormRow {
+                                    label: "MP";
+                                    label-width: 28px;
+                                    EditField { width: 92px; value: root.mp-text; numeric: true; commit(t) => { root.commit-pool("mp", t); } }
+                                }
+                                FormRow {
+                                    label: "Stamina";
+                                    label-width: 58px;
+                                    EditField { width: 92px; value: root.st-text; numeric: true; commit(t) => { root.commit-pool("st", t); } }
+                                }
+                            }
+                            Text {
+                                text: "Writes all three copies of each value.";
+                                color: Theme.text-faint;
+                                font-size: 12px;
+                            }
+                        }
+                        Panel {
+                            title: "Save";
+                            VerticalLayout {
+                                spacing: 2px;
+                                InfoLine { key: "Path"; value: root.save-path; }
+                                InfoLine { key: "Inventory"; value: root.inv-total + " item(s) · box " + root.box-total; }
+                                CheckLine { text: root.dirty ? "Unsaved changes in memory" : "Nothing waiting to be saved"; ok: !root.dirty; }
+                                CheckLine { text: "Checksum + .bak backup on SAVE"; }
+                            }
+                        }
+                    }
+                    Text {
+                        text: "Changes stay in memory until SAVE. Text fields apply on Enter or when you leave them. Stats: 1–99.";
+                        color: Theme.text-dim;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                }
+
+                if root.active-tab == 1: VerticalLayout {
+                    padding-left: 32px;
+                    padding-right: 32px;
+                    padding-top: 24px;
+                    padding-bottom: 20px;
+                    spacing: 8px;
+                    Text { vertical-stretch: 0; text: "Inventory"; color: Theme.gold; font-family: "Georgia"; font-size: 26px; }
+                    FilterBar {
+                        vertical-stretch: 0;
+                        search <=> root.inv-search;
+                        kind <=> root.inv-kind;
+                        changed => { root.inv-sel-key = -1; root.lists-filter(); inv-list.to-top(); }
+                    }
+                    inv-list := ItemList {
+                        vertical-stretch: 1;
+                        rows: root.items;
+                        selected-key: root.inv-sel-key;
+                        empty-text: root.inv-total == 0 ? "The inventory is empty." : "No item matches the filter.";
+                        picked(item) => {
+                            root.inv-sel-key = item.key;
+                            root.inv-sel-slot = item.slot;
+                            root.inv-sel-label = "Slot " + item.slot + ":  " + item.name;
+                            root.inv-qty = item.qty;
+                            root.inv-dur = item.durability;
+                        }
+                    }
+                    Text { vertical-stretch: 0; text: root.inv-info; color: Theme.text-dim; font-size: 12px; overflow: elide; }
+                    EditBar {
+                        vertical-stretch: 0;
+                        active: root.inv-sel-key >= 0;
+                        label: root.inv-sel-label;
+                        qty-hint: "Quantity";
+                        qty <=> root.inv-qty;
+                        dur <=> root.inv-dur;
+                        apply => { root.apply-inv(root.inv-sel-key, root.inv-qty, root.inv-dur); }
+                    }
+                }
+
+                if root.active-tab == 3: VerticalLayout {
+                    padding-left: 32px;
+                    padding-right: 32px;
+                    padding-top: 24px;
+                    padding-bottom: 20px;
+                    spacing: 8px;
+                    Text { vertical-stretch: 0; text: "Storage box"; color: Theme.gold; font-family: "Georgia"; font-size: 26px; }
+                    FilterBar {
+                        vertical-stretch: 0;
+                        search <=> root.box-search;
+                        kind <=> root.box-kind;
+                        changed => { root.box-sel-key = -1; root.lists-filter(); box-list.to-top(); }
+                    }
+                    box-list := ItemList {
+                        vertical-stretch: 1;
+                        rows: root.box-items;
+                        selected-key: root.box-sel-key;
+                        empty-text: root.box-total == 0 ? "The storage box is empty." : "No entry matches the filter.";
+                        picked(item) => {
+                            root.box-sel-key = item.key;
+                            root.box-sel-label = "Box " + item.slot + ":  " + item.name;
+                            root.box-qty = item.qty;
+                            root.box-dur = item.durability;
+                        }
+                    }
+                    Text { vertical-stretch: 0; text: root.box-info; color: Theme.text-dim; font-size: 12px; overflow: elide; }
+                    EditBar {
+                        vertical-stretch: 0;
+                        active: root.box-sel-key >= 0;
+                        label: root.box-sel-label;
+                        qty-hint: "Quantity (max 1023)";
+                        qty <=> root.box-qty;
+                        dur <=> root.box-dur;
+                        apply => { root.apply-box(root.box-sel-key, root.box-qty, root.box-dur); }
+                    }
+                }
+
+                if root.active-tab == 4: VerticalLayout {
+                    padding-left: 32px;
+                    padding-right: 32px;
+                    padding-top: 24px;
+                    padding-bottom: 16px;
+                    spacing: 8px;
+                    alignment: start;
+                    Text {
+                        text: "Tendency";
+                        color: Theme.gold;
+                        font-family: "Georgia";
+                        font-size: 26px;
+                    }
+                    Text {
+                        text: "Tendency values are floats. New characters start at 0.0. The range is probably -1.0 to 1.0 and the world numbering is not confirmed yet - test small changes in game first.";
+                        color: Theme.text-dim;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                    }
+                    if root.tendency-error != "": Text {
+                        text: root.tendency-error;
+                        color: Theme.bad;
+                        font-size: 12px;
+                    }
+                    Rectangle {
+                        background: Theme.card;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        border-radius: 4px;
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 4px;
+                            HorizontalLayout {
+                                spacing: 12px;
+                                Text { text: ""; width: 120px; }
+                                Text { text: "Black / White"; color: Theme.text-faint; font-size: 12px; width: 130px; horizontal-alignment: center; }
+                                Text { text: "Left / Right"; color: Theme.text-faint; font-size: 12px; width: 130px; horizontal-alignment: center; }
+                                Rectangle { }
+                            }
+                            for row[i] in root.tendency: HorizontalLayout {
+                                spacing: 12px;
+                                height: 34px;
+                                Text {
+                                    text: row.label;
+                                    color: i == 0 ? Theme.gold : Theme.ink;
+                                    width: 120px;
+                                    vertical-alignment: center;
+                                }
+                                NumberBox {
+                                    width: 130px;
+                                    decimal: true;
+                                    text: row.black-white;
+                                    edited(t) => { root.edit-tendency(i, 0, t); }
+                                    accepted => { root.apply-tendency(); }
+                                }
+                                NumberBox {
+                                    width: 130px;
+                                    decimal: true;
+                                    text: row.left-right;
+                                    edited(t) => { root.edit-tendency(i, 1, t); }
+                                    accepted => { root.apply-tendency(); }
+                                }
+                                Rectangle { }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        GoldButton { text: "Apply tendency"; min-width: 150px; primary: true; clicked => { root.apply-tendency(); } }
+                        GoldButton { text: "Revert"; min-width: 100px; clicked => { root.revert-tendency(); } }
+                        Rectangle { }
+                    }
+                }
+
+                if root.active-tab == 2: VerticalLayout {
+                    padding-left: 32px;
+                    padding-right: 32px;
+                    padding-top: 24px;
+                    padding-bottom: 16px;
+                    spacing: 8px;
+
+                    function refilter() {
+                        root.filter-items();
+                        grid-flick.content-y = 0px;
+                    }
+
+                    HorizontalLayout {
+                        vertical-stretch: 0;
+                        Text {
+                            text: "Add items";
+                            color: Theme.gold;
+                            font-family: "Georgia";
+                            font-size: 26px;
+                        }
+                        Rectangle { }
+                        Text {
+                            text: root.listed-count + " listed" + (root.selection-count > 0 ? "  ·  " + root.selection-count + " selected" : "");
+                            color: Theme.text-dim;
+                            font-size: 12px;
+                            vertical-alignment: bottom;
+                        }
+                    }
+                    HorizontalLayout {
+                        vertical-stretch: 0;
+                        spacing: 6px;
+                        SearchField {
+                            text <=> root.search;
+                            placeholder: "Search items";
+                            edited => { refilter(); }
+                        }
+                        GoldButton { text: "All"; small: true; primary: root.item-kind == "All"; clicked => { root.item-kind = "All"; refilter(); } }
+                        GoldButton { text: "Weapon"; small: true; primary: root.item-kind == "Weapon"; clicked => { root.item-kind = "Weapon"; refilter(); } }
+                        GoldButton { text: "Armor"; small: true; primary: root.item-kind == "Armor"; clicked => { root.item-kind = "Armor"; refilter(); } }
+                        GoldButton { text: "Ring"; small: true; primary: root.item-kind == "Ring"; clicked => { root.item-kind = "Ring"; refilter(); } }
+                        GoldButton { text: "Good"; small: true; primary: root.item-kind == "Good"; clicked => { root.item-kind = "Good"; refilter(); } }
+                        GoldButton { text: "Magic"; small: true; primary: root.item-kind == "Magic"; clicked => { root.item-kind = "Magic"; refilter(); } }
+                        Rectangle { }
+                    }
+                    HorizontalLayout {
+                        vertical-stretch: 0;
+                        spacing: 6px;
+                        GoldButton { text: "Hide test/dummy"; small: true; primary: root.hide-junk; clicked => { root.hide-junk = !root.hide-junk; refilter(); } }
+                        GoldButton { text: "Hide items I own"; small: true; primary: root.hide-owned; clicked => { root.hide-owned = !root.hide-owned; refilter(); } }
+                        Rectangle { }
+                        Text {
+                            text: "Ctrl/Shift-click: select several  ·  double-click: add";
+                            color: Theme.text-faint;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Rectangle {
+                      vertical-stretch: 1;
+                      grid-flick := Flickable {
+                        mouse-drag-pan-enabled: false;
+                        x: 0; y: 0;
+                        width: parent.width - 14px;
+                        height: parent.height;
+                        property <length> card-w: (self.width - 5 * 6px) / 6;
+                        VerticalLayout {
+                            width: grid-flick.width;
+                            spacing: 6px;
+                            alignment: start;
+                            for row in root.catalog-rows: HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                min-height: 100px;
+                                if row.c0.present: ItemCard { width: grid-flick.card-w; cell: row.c0; picked(k, i, t) => { root.select-item(k, i, t); } activated => { root.add-selected(); } }
+                                if row.c1.present: ItemCard { width: grid-flick.card-w; cell: row.c1; picked(k, i, t) => { root.select-item(k, i, t); } activated => { root.add-selected(); } }
+                                if row.c2.present: ItemCard { width: grid-flick.card-w; cell: row.c2; picked(k, i, t) => { root.select-item(k, i, t); } activated => { root.add-selected(); } }
+                                if row.c3.present: ItemCard { width: grid-flick.card-w; cell: row.c3; picked(k, i, t) => { root.select-item(k, i, t); } activated => { root.add-selected(); } }
+                                if row.c4.present: ItemCard { width: grid-flick.card-w; cell: row.c4; picked(k, i, t) => { root.select-item(k, i, t); } activated => { root.add-selected(); } }
+                                if row.c5.present: ItemCard { width: grid-flick.card-w; cell: row.c5; picked(k, i, t) => { root.select-item(k, i, t); } activated => { root.add-selected(); } }
+                            }
+                        }
+                      }
+                      if root.catalog-rows.length == 0: Text {
+                          x: 0; y: 24px;
+                          width: parent.width - 14px;
+                          text: root.search == "" ? "Nothing listed - change the filters." : "No " + root.item-kind + " matches \"" + root.search + "\".";
+                          color: Theme.text-dim;
+                          font-size: 13px;
+                          horizontal-alignment: center;
+                      }
+                      GoldScrollBar {
+                          x: parent.width - 9px; y: 0;
+                          height: parent.height;
+                          pos <=> grid-flick.content-y;
+                          content-h: grid-flick.content-height;
+                          view-h: grid-flick.height;
+                      }
+                    }
+
+                    // add bar (gui.py "Add" frame)
+                    Rectangle {
+                        vertical-stretch: 0;
+                        height: 88px;
+                        background: Theme.card;
+                        border-width: 1px;
+                        border-color: root.has-selection ? Theme.border-hover : Theme.border;
+                        border-radius: 4px;
+                        VerticalLayout {
+                            padding-left: 14px;
+                            padding-right: 12px;
+                            padding-top: 8px;
+                            padding-bottom: 8px;
+                            spacing: 6px;
+                            HorizontalLayout {
+                                spacing: 6px;
+                                height: 26px;
+                                Text {
+                                    text: root.has-selection ? root.selected-name : "Select an item (or several) to add it.";
+                                    color: root.has-selection ? Theme.gold : Theme.text-dim;
+                                    font-size: 13px;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+                                Rectangle { }
+                                if root.variant-count > 1: ArrowButton { clicked => { root.cycle-variant(-1); } }
+                                if root.variant-count > 1: Text {
+                                    text: "+" + root.variant-index + "  (" + (root.variant-index + 1) + "/" + root.variant-count + ")";
+                                    color: Theme.text-dim;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                }
+                                if root.variant-count > 1: ArrowButton { right: true; clicked => { root.cycle-variant(1); } }
+                            }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                height: 30px;
+                                Text { text: "To"; color: Theme.text-dim; font-size: 12px; vertical-alignment: center; }
+                                GoldButton { text: "Inventory"; small: true; primary: root.add-dest == "Inventory"; clicked => { root.add-dest = "Inventory"; } }
+                                GoldButton { text: "Storage"; small: true; primary: root.add-dest == "Storage"; clicked => { root.add-dest = "Storage"; } }
+                                Rectangle { width: 6px; }
+                                Text { text: "Qty"; color: Theme.text-dim; font-size: 12px; vertical-alignment: center; }
+                                NumberBox { width: 56px; text <=> root.add-qty; accepted => { root.add-selected(); } }
+                                Text { text: "Dur"; color: Theme.text-dim; font-size: 12px; vertical-alignment: center; }
+                                NumberBox { width: 76px; text <=> root.add-dur; accepted => { root.add-selected(); } }
+                                Rectangle { }
+                                if root.has-magic-selection: GoldButton { text: "Forget spells"; small: true; clicked => { root.forget-spells(); } }
+                                GoldButton { text: "Add all listed (" + root.listed-count + ")"; small: true; clicked => { root.add-all(); } }
+                                GoldButton { text: "Add selected"; small: true; primary: root.has-selection; clicked => { root.add-selected(); } }
+                            }
+                        }
+                    }
+                    Text {
+                        vertical-stretch: 0;
+                        text: "Dur empty = copy it from a copy you own; weapons/armor you don't own need a value or arrive broken. Goods/rings get 0. With several items, Qty is used for goods, 1 for the rest. Magic: Add = learn.";
+                        color: Theme.text-faint;
+                        font-size: 10px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+
+        // bottom bar: slim status strip with plain buttons (not the launcher's PLAY bar)
+        Rectangle {
+            height: 44px;
+            background: Theme.bar;
+            Rectangle { x: 0; y: 0; width: 100%; height: 1px; background: Theme.border; }
+            HorizontalLayout {
+                padding-left: 18px;
+                padding-right: 12px;
+                padding-top: 9px;
+                padding-bottom: 9px;
+                spacing: 8px;
+                Text {
+                    text: root.status;
+                    color: Theme.text-dim;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    horizontal-alignment: left;
+                    overflow: elide;
+                }
+                Rectangle { }
+                GoldButton { small: true; text: "Open save"; clicked => { root.open-save(); } }
+                GoldButton { small: true; text: "Save"; min-width: 84px; primary: true; clicked => { root.save-save(); } }
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- modal
+    if root.modal-open: Rectangle {
+        x: 0; y: 0; width: 100%; height: 100%;
+        background: #000000B8;
+        TouchArea { }   // swallow clicks behind the dialog
+        Rectangle {
+            width: 400px;
+            height: 168px;
+            background: Theme.card;
+            border-width: 1px;
+            border-color: root.modal-danger ? Theme.play-border : Theme.gold;
+            border-radius: 4px;
+            drop-shadow-blur: 24px;
+            drop-shadow-color: #000000C0;
+            VerticalLayout {
+                padding: 20px;
+                spacing: 10px;
+                Text {
+                    text: root.modal-title;
+                    color: root.modal-danger ? Theme.bad : Theme.gold;
+                    font-family: "Georgia";
+                    font-size: 16px;
+                }
+                Text {
+                    text: root.modal-text;
+                    color: Theme.text;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                    vertical-stretch: 1;
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: end;
+                    if root.modal-has-cancel: GoldButton {
+                        text: "Cancel";
+                        min-width: 110px;
+                        clicked => { root.modal-dismiss(); }
+                    }
+                    GoldButton {
+                        text: root.modal-confirm;
+                        min-width: 110px;
+                        primary: !root.modal-danger;
+                        danger: root.modal-danger;
+                        clicked => { root.modal-accept(); }
+                    }
+                }
+            }
+        }
+    }
+}
