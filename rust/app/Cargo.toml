@@ -1,6 +1,6 @@
 [package]
 name = "des-save-editor"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.95"
 description = "Save editor for Demon's Souls (PS5 remake) USR-DATA saves"
