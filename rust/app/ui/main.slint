@@ -13,6 +13,9 @@ export struct ItemRow {
     durability: string,
     icon: image,
     has-icon: bool,
+    equipped: bool,    // an equipment slot points at it (worn, wielded or on the belt)
+    marked: bool,      // part of a Ctrl/Shift-click multi-selection
+    variant: string,   // "Dagger+3  (4/11)" when the item has upgrade/variant steps
 }
 
 export struct TendencyRow {
@@ -436,7 +439,7 @@ component NavItem inherits Rectangle {
     background: root.active ? Theme.input : hit.has-hover ? Theme.nav-hover : transparent;
 
     Rectangle {
-        x: 0; y: 0; width: 3px; height: parent.height;
+        x: 0; y: 0; width: 5px; height: parent.height;
         background: root.active ? Theme.gold : transparent;
     }
     Text {
@@ -590,7 +593,7 @@ component ItemList inherits VerticalLayout {
     in property <[ItemRow]> rows;
     in property <int> selected-key: -1;
     in property <string> empty-text: "Nothing here.";
-    callback picked(ItemRow);
+    callback picked(int, ItemRow, bool);   // row index, row, toggle (Ctrl/Shift held)
     spacing: 4px;
 
     public function to-top() { flick.content-y = 0px; }
@@ -601,7 +604,8 @@ component ItemList inherits VerticalLayout {
         spacing: 6px;
         Text { text: "Slot"; color: Theme.text-faint; font-size: 11px; width: 44px; }
         Rectangle { width: 26px; }
-        Text { text: "Item"; color: Theme.text-faint; font-size: 11px; width: 300px; }
+        Rectangle { width: 18px; }
+        Text { text: "Item"; color: Theme.text-faint; font-size: 11px; width: 282px; }
         Text { text: "Type"; color: Theme.text-faint; font-size: 11px; width: 70px; }
         Text { text: "ID"; color: Theme.text-faint; font-size: 11px; width: 76px; }
         Text { text: "Qty"; color: Theme.text-faint; font-size: 11px; width: 52px; }
@@ -621,7 +625,8 @@ component ItemList inherits VerticalLayout {
                 alignment: start;
                 for item[i] in root.rows: Rectangle {
                     height: 30px;
-                    property <bool> sel: item.key == root.selected-key;
+                    property <bool> sel: item.key == root.selected-key || item.marked;
+                    property <bool> toggle;
                     background: sel ? Theme.input : row-hit.has-hover ? Theme.nav-hover : Math.mod(i, 2) == 0 ? Theme.card : Theme.sidebar;
                     Rectangle { x: 0; y: 0; width: 3px; height: 100%; background: sel ? Theme.gold : transparent; }
                     HorizontalLayout {
@@ -637,7 +642,17 @@ component ItemList inherits VerticalLayout {
                                 image-fit: contain;
                             }
                         }
-                        Text { text: item.name; color: sel ? Theme.gold : Theme.text; width: 300px; vertical-alignment: center; overflow: elide; }
+                        Rectangle {
+                            width: 18px;
+                            if item.equipped: Rectangle {
+                                width: 16px; height: 16px;
+                                border-radius: 3px;
+                                border-width: 1px;
+                                border-color: Theme.gold;
+                                Text { text: "E"; color: Theme.gold; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+                            }
+                        }
+                        Text { text: item.name; color: sel ? Theme.gold : Theme.text; width: 282px; vertical-alignment: center; overflow: elide; }
                         Text { text: item.kind; color: Theme.text-dim; width: 70px; vertical-alignment: center; overflow: elide; }
                         Text { text: item.item-id; color: Theme.text-faint; width: 76px; vertical-alignment: center; overflow: elide; }
                         Text { text: "x" + item.qty; color: Theme.text-dim; width: 52px; vertical-alignment: center; overflow: elide; }
@@ -646,7 +661,12 @@ component ItemList inherits VerticalLayout {
                     }
                     row-hit := TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { root.picked(item); }
+                        pointer-event(event) => {
+                            if event.kind == PointerEventKind.down {
+                                parent.toggle = event.modifiers.control || event.modifiers.shift;
+                            }
+                        }
+                        clicked => { root.picked(i, item, parent.toggle); }
                     }
                 }
             }
@@ -703,7 +723,12 @@ component EditBar inherits Rectangle {
     in property <string> qty-hint: "Quantity";
     in-out property <string> qty;
     in-out property <string> dur;
+    in property <bool> can-delete: false;
+    in property <string> variant;
+    in property <int> marked: 0;
     callback apply();
+    callback delete();
+    callback step-variant(int);
     height: 52px;
     background: Theme.card;
     border-width: 1px;
@@ -716,13 +741,22 @@ component EditBar inherits Rectangle {
         padding-bottom: 10px;
         spacing: 8px;
         Text {
-            text: root.active ? root.label : "Select a row to edit it.";
-            color: root.active ? Theme.gold : Theme.text-dim;
+            text: root.marked > 1 ? root.marked + " items selected (Ctrl/Shift-click to add or remove)"
+                : root.active ? root.label : "Select a row to edit it. Ctrl/Shift-click selects several.";
+            color: root.active || root.marked > 1 ? Theme.gold : Theme.text-dim;
             font-size: 13px;
             vertical-alignment: center;
             overflow: elide;
         }
         Rectangle { }
+        if root.active && root.marked <= 1 && root.variant != "": HorizontalLayout {
+            spacing: 6px;
+            alignment: center;
+            Text { text: "Level"; color: Theme.text-dim; font-size: 12px; vertical-alignment: center; }
+            ArrowButton { clicked => { root.step-variant(-1); } }
+            Text { text: root.variant; color: Theme.ink; font-size: 12px; vertical-alignment: center; min-width: 120px; horizontal-alignment: center; overflow: elide; }
+            ArrowButton { right: true; clicked => { root.step-variant(1); } }
+        }
         Text { text: root.qty-hint; color: Theme.text-dim; font-size: 12px; vertical-alignment: center; }
         NumberBox { width: 80px; text <=> root.qty; accepted => { if root.active { root.apply(); } } }
         Text { text: "Durability"; color: Theme.text-dim; font-size: 12px; vertical-alignment: center; }
@@ -732,6 +766,12 @@ component EditBar inherits Rectangle {
             small: true;
             primary: root.active;
             clicked => { if root.active { root.apply(); } }
+        }
+        if root.can-delete: GoldButton {
+            text: "Delete";
+            small: true;
+            primary: false;
+            clicked => { if root.active || root.marked > 1 { root.delete(); } }
         }
     }
 }
@@ -757,10 +797,14 @@ export component MainWindow inherits Window {
     in-out property <string> inv-sel-label;
     in-out property <string> inv-qty;
     in-out property <string> inv-dur;
+    in-out property <string> inv-variant;
+    in-out property <int> inv-marked: 0;
     in-out property <int> box-sel-key: -1;
     in-out property <string> box-sel-label;
     in-out property <string> box-qty;
     in-out property <string> box-dur;
+    in-out property <string> box-variant;
+    in-out property <int> box-marked: 0;
     in-out property <string> char-name: "—";
     in-out property <int> soul-level: 0;
     in-out property <int> souls: 0;
@@ -814,6 +858,12 @@ export component MainWindow inherits Window {
     callback revert-tendency();
     callback edit-tendency(int, int, string);
     callback apply-inv(int, string, string);
+    callback delete-inv(int);
+    callback delete-box(int);
+    callback mark-row(int, int, int);      // list (1 inventory, 3 storage), row index, selected key
+    callback clear-marks(int);
+    callback step-inv-variant(int, int);   // record, delta
+    callback step-box-variant(int, int);   // slot, delta
     callback apply-box(int, string, string);
     callback commit-name(string);
     callback commit-souls(string);
@@ -1124,19 +1174,25 @@ export component MainWindow inherits Window {
                         vertical-stretch: 0;
                         search <=> root.inv-search;
                         kind <=> root.inv-kind;
-                        changed => { root.inv-sel-key = -1; root.lists-filter(); inv-list.to-top(); }
+                        changed => { root.inv-sel-key = -1; root.inv-marked = 0; root.lists-filter(); inv-list.to-top(); }
                     }
                     inv-list := ItemList {
                         vertical-stretch: 1;
                         rows: root.items;
                         selected-key: root.inv-sel-key;
                         empty-text: root.inv-total == 0 ? "The inventory is empty." : "No item matches the filter.";
-                        picked(item) => {
+                        picked(i, item, toggle) => {
+                            if toggle {
+                                root.mark-row(1, i, root.inv-sel-key);
+                            } else {
+                                root.clear-marks(1);
+                            }
                             root.inv-sel-key = item.key;
                             root.inv-sel-slot = item.slot;
-                            root.inv-sel-label = "Slot " + item.slot + ":  " + item.name;
+                            root.inv-sel-label = "Slot " + item.slot + ":  " + item.name + (item.equipped ? "  (equipped)" : "");
                             root.inv-qty = item.qty;
                             root.inv-dur = item.durability;
+                            root.inv-variant = item.variant;
                         }
                     }
                     Text { vertical-stretch: 0; text: root.inv-info; color: Theme.text-dim; font-size: 12px; overflow: elide; }
@@ -1147,7 +1203,12 @@ export component MainWindow inherits Window {
                         qty-hint: "Quantity";
                         qty <=> root.inv-qty;
                         dur <=> root.inv-dur;
+                        can-delete: true;
+                        variant: root.inv-variant;
+                        marked: root.inv-marked;
                         apply => { root.apply-inv(root.inv-sel-key, root.inv-qty, root.inv-dur); }
+                        delete => { root.delete-inv(root.inv-sel-key); }
+                        step-variant(d) => { root.step-inv-variant(root.inv-sel-key, d); }
                     }
                 }
 
@@ -1162,14 +1223,20 @@ export component MainWindow inherits Window {
                         vertical-stretch: 0;
                         search <=> root.box-search;
                         kind <=> root.box-kind;
-                        changed => { root.box-sel-key = -1; root.lists-filter(); box-list.to-top(); }
+                        changed => { root.box-sel-key = -1; root.box-marked = 0; root.lists-filter(); box-list.to-top(); }
                     }
                     box-list := ItemList {
                         vertical-stretch: 1;
                         rows: root.box-items;
                         selected-key: root.box-sel-key;
                         empty-text: root.box-total == 0 ? "The storage box is empty." : "No entry matches the filter.";
-                        picked(item) => {
+                        picked(i, item, toggle) => {
+                            if toggle {
+                                root.mark-row(3, i, root.box-sel-key);
+                            } else {
+                                root.clear-marks(3);
+                            }
+                            root.box-variant = item.variant;
                             root.box-sel-key = item.key;
                             root.box-sel-label = "Box " + item.slot + ":  " + item.name;
                             root.box-qty = item.qty;
@@ -1184,7 +1251,12 @@ export component MainWindow inherits Window {
                         qty-hint: "Quantity (max 1023)";
                         qty <=> root.box-qty;
                         dur <=> root.box-dur;
+                        can-delete: true;
+                        variant: root.box-variant;
+                        marked: root.box-marked;
                         apply => { root.apply-box(root.box-sel-key, root.box-qty, root.box-dur); }
+                        delete => { root.delete-box(root.box-sel-key); }
+                        step-variant(d) => { root.step-box-variant(root.box-sel-key, d); }
                     }
                 }
 

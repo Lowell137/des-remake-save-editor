@@ -26,7 +26,7 @@ It can't decrypt or re-encrypt saves copied off a real PS5, so the save has to b
 | Tab | What it does |
 | --- | --- |
 | Character | Name, class, gender, souls, the eight attributes, HP / MP / stamina |
-| Inventory | Filter and search your items, change quantity and durability |
+| Inventory | Filter and search your items, change quantity, durability and upgrade level, delete items (Ctrl/Shift-click selects several). Equipped items carry an E badge |
 | Storage | The same for the storage box (quantity up to 1023) |
 | Add Items | Add items to the inventory or the storage box, pick upgrade levels, add several at once, learn or forget spells and miracles |
 | Tendency | Character and world tendency |
@@ -40,6 +40,7 @@ Saving also updates the file size field and the checksum.
 
 - A weapon or armor piece you don't own yet needs a durability value when you add it, or it arrives broken (durability 0). If you already own a copy, the editor copies its durability.
 - Nobody has confirmed yet which world number in the Tendency tab is which world. Change one a little and check in the game.
+- Equipped items can't be deleted. Unequip them in the game first. Changing the level of an equipped weapon is fine: the copy of its id in the equipment slot is updated too.
 - Try your edits on a character you don't mind losing before you touch your main save.
 
 ## Build from source

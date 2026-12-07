@@ -1163,6 +1163,176 @@ pub fn write_inventory(data: Value, items: Value) -> Result<Value, String> {
     Ok(bytes_json(&write_inventory_data(&data, &mut parsed)?))
 }
 
+/// Inventory slots (the records' `Index`) that an equipment slot points at
+/// (`Equipment_SlotNN_InventoryId`): worn gear, the equipped weapons and the item belt.
+pub fn equipped_slots(data: &[u8]) -> Result<std::collections::HashSet<u32>, String> {
+    Ok(equip_slot_fields(data)?.into_iter().map(|(_, v)| v).collect())
+}
+
+/// (field offset, inventory Index) of every `Equipment_SlotNN_InventoryId`.
+fn equip_slot_fields(data: &[u8]) -> Result<Vec<(usize, u32)>, String> {
+    let mut out = Vec::new();
+    for n in 0..100 {
+        let key = ds_key_str(&format!("Equipment_Slot{n:02}_InventoryId"))?;
+        let off = find_sub(data, &key.to_le_bytes(), 0);
+        if off < 0 {
+            continue;
+        }
+        let off = off as usize;
+        if data.get(off + 4) == Some(&FIELD_TYPE_UINT) {
+            out.push((off, read_u32(data, off + 5)?));
+        }
+    }
+    Ok(out)
+}
+
+/// Changes an inventory record's item id (e.g. Dagger -> Dagger+3). An equipment slot
+/// keeps a copy of the id in the field right after its `InventoryId`; that copy is
+/// updated too when it holds the old id.
+pub fn set_inventory_item_id(data: &[u8], record: usize, new_id: u32) -> Result<Vec<u8>, String> {
+    let (items, _) = parse_inventory_data(data)?;
+    let it = items
+        .get(record)
+        .ok_or_else(|| format!("ValueError: inventory record {record} not found"))?;
+    let mut out = data.to_vec();
+    let id_off = it.offset + 2 * FIELD_SIZE;
+    if read_u32(&out, id_off)? != ds_key_str(&inv_field_name_str(record as i128, "EquipId"))? {
+        return value_error("inventory record layout not recognised");
+    }
+    write_u32(&mut out, id_off + 5, new_id)?;
+    let (old, full_old) = (it.item_id, it.item_type | it.item_id);
+    for (off, idx) in equip_slot_fields(data)? {
+        if idx != it.slot {
+            continue;
+        }
+        let copy = off + FIELD_SIZE;
+        if out.get(copy + 4) != Some(&FIELD_TYPE_UINT) {
+            continue;
+        }
+        let v = read_u32(&out, copy + 5)?;
+        if v == old {
+            write_u32(&mut out, copy + 5, new_id)?;
+        } else if v == full_old {
+            write_u32(&mut out, copy + 5, it.item_type | new_id)?;
+        }
+    }
+    Ok(out)
+}
+
+/// Changes a storage box entry's item id, keeping its type bits.
+pub fn set_storage_item_id(data: &[u8], slot: usize, new_id: u32) -> Result<Vec<u8>, String> {
+    let (items, _) = parse_storage_box_data(data)?;
+    let it = items
+        .iter()
+        .find(|it| it.slot == slot)
+        .ok_or_else(|| format!("ValueError: storage entry {slot} not found"))?;
+    let mut out = data.to_vec();
+    if out.get(it.offset + 4) != Some(&FIELD_TYPE_UINT) {
+        return value_error("storage entry layout not recognised");
+    }
+    write_u32(&mut out, it.offset + 5, it.item_type | (new_id & 0x0FFF_FFFF))?;
+    Ok(out)
+}
+
+const BOX_FIELDS: [(&str, u8); 6] = [
+    ("EquipTypeId", FIELD_TYPE_UINT),
+    ("DisplayId", FIELD_TYPE_UINT),
+    ("LowQuantity", FIELD_TYPE_U8_B),
+    ("HighQuantity", FIELD_TYPE_U8_B),
+    ("Durability", FIELD_TYPE_UINT),
+    ("Durability_AccumulatedHits", FIELD_TYPE_UINT),
+];
+const BOX_REC_SIZE: usize = 4 * FIELD_SIZE + 2 * 6;
+
+/// Removes storage box entries. The entries sit back to back right before
+/// `Equipment_StorageBox_Count`; the rest are renumbered and the count is lowered.
+pub fn remove_storage_items(data: &[u8], slots: &[usize]) -> Result<Vec<u8>, String> {
+    let count_off = find_sub(
+        data,
+        &ds_key_str("Equipment_StorageBox_Count")?.to_le_bytes(),
+        0,
+    );
+    if count_off < 0 {
+        return value_error("Equipment_StorageBox_Count not found");
+    }
+    let count_off = count_off as usize;
+    let count = read_u32(data, count_off + 5)? as usize;
+    let start = count_off
+        .checked_sub(count * BOX_REC_SIZE)
+        .ok_or_else(|| "ValueError: storage box layout not recognised".to_string())?;
+    // Check the layout field by field before touching anything.
+    let mut recs: Vec<[u32; 6]> = Vec::with_capacity(count);
+    let mut p = start;
+    for i in 0..count {
+        let mut vals = [0u32; 6];
+        for (j, (f, t)) in BOX_FIELDS.iter().enumerate() {
+            let key = ds_key_str(&box_field_name_str(i as i128, f))?;
+            if read_u32(data, p)? != key || data.get(p + 4) != Some(t) {
+                return value_error("storage box layout not recognised; nothing was deleted");
+            }
+            if *t == FIELD_TYPE_U8_B {
+                vals[j] = read_u8(data, p + 5)? as u32;
+                p += 6;
+            } else {
+                vals[j] = read_u32(data, p + 5)?;
+                p += FIELD_SIZE;
+            }
+        }
+        recs.push(vals);
+    }
+    for &s in slots {
+        if s >= count {
+            return value_error(&format!("storage entry {s} not found"));
+        }
+    }
+    let mut blob = Vec::new();
+    let mut n = 0usize;
+    for (i, vals) in recs.iter().enumerate() {
+        if slots.contains(&i) {
+            continue;
+        }
+        for ((f, t), v) in BOX_FIELDS.iter().zip(vals) {
+            if *t == FIELD_TYPE_U8_B {
+                blob.extend_from_slice(&ds_key_str(&box_field_name_str(n as i128, f))?.to_le_bytes());
+                blob.push(*t);
+                blob.push(*v as u8);
+            } else {
+                blob.extend_from_slice(&make_field_bytes(
+                    &box_field_name_str(n as i128, f),
+                    *v as i128,
+                    *t,
+                )?);
+            }
+        }
+        n += 1;
+    }
+    let mut out = data.to_vec();
+    let removed = (count_off - start) - blob.len();
+    out.splice(start..count_off, blob);
+    write_u32(&mut out, count_off - removed + 5, n as u32)?;
+    Ok(out)
+}
+
+/// Removes inventory records (NN in the field names) from the save. An equipped item
+/// is refused, since its equipment slot would point at nothing.
+pub fn remove_inventory_items(data: &[u8], records: &[usize]) -> Result<Vec<u8>, String> {
+    let (items, _) = parse_inventory_data(data)?;
+    let equipped = equipped_slots(data)?;
+    for &r in records {
+        let it = items
+            .get(r)
+            .ok_or_else(|| format!("ValueError: inventory record {r} not found"))?;
+        if equipped.contains(&it.slot) {
+            return value_error("the item is equipped; unequip it in the game first");
+        }
+    }
+    let mut keep: Vec<InvItem> = items
+        .into_iter()
+        .filter(|it| !records.contains(&it.name_index))
+        .collect();
+    write_inventory_data(data, &mut keep)
+}
+
 /// Port of `find_key` (`main.py:497`).
 pub fn find_key(data: Value, key: Value, ftype: Value) -> Result<Value, String> {
     let fields = fields_from_transport(&data)?;

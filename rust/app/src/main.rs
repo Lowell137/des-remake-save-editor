@@ -62,6 +62,22 @@ enum Commands {
         #[arg(allow_hyphen_values = true)]
         dur: String,
     },
+    /// Delete inventory records NN ... (refused while an item is equipped)
+    DelInv { records: Vec<usize> },
+    /// Delete storage box entries
+    DelBox { slots: Vec<usize> },
+    /// Step an inventory record's upgrade level / variant by DELTA
+    InvLevel {
+        record: usize,
+        #[arg(allow_hyphen_values = true)]
+        delta: i32,
+    },
+    /// Step a storage entry's upgrade level / variant by DELTA
+    BoxLevel {
+        slot: usize,
+        #[arg(allow_hyphen_values = true)]
+        delta: i32,
+    },
     /// Edit storage box entry: quantity (1..1023) and durability
     SetBox {
         slot: i64,
@@ -334,10 +350,62 @@ fn passes(kind: &str, search: &str, bits: u32, name: &str) -> bool {
     needle.is_empty() || name.to_lowercase().contains(&needle)
 }
 
-fn list_row(key: usize, slot: u64, bits: u32, id: u32, qty: u64, dur: u64) -> ItemRow {
+/// Upgrade/variant steps of an item: (all variants, position of `id`).
+fn variant_steps(kind: &str, id: u32) -> Option<(Vec<(u32, String)>, usize)> {
+    static MAP: std::sync::OnceLock<HashMap<(String, u32), Vec<(u32, String)>>> =
+        std::sync::OnceLock::new();
+    let map = MAP.get_or_init(|| {
+        let mut out = HashMap::new();
+        for e in load_catalog() {
+            if e.kind == "Magic" || e.variants.len() < 2 {
+                continue;
+            }
+            for (vid, _) in &e.variants {
+                out.insert((e.kind.clone(), *vid), e.variants.clone());
+            }
+        }
+        out
+    });
+    let vars = map.get(&(kind.to_string(), id))?.clone();
+    let pos = vars.iter().position(|(v, _)| *v == id)?;
+    Some((vars, pos))
+}
+
+fn variant_label(kind: &str, id: u32) -> String {
+    match variant_steps(kind, id) {
+        Some((vars, pos)) => format!("{}  ({}/{})", vars[pos].1, pos + 1, vars.len()),
+        None => String::new(),
+    }
+}
+
+/// Next variant id for a +/- step, or an error when there is none.
+fn step_variant_id(bits: u32, id: u32, delta: i32) -> Result<u32, String> {
+    let kind = type_name(bits);
+    let (vars, pos) =
+        variant_steps(&kind, id).ok_or_else(|| "This item has no other levels.".to_string())?;
+    let next = pos as i32 + delta;
+    if next < 0 || next >= vars.len() as i32 {
+        return Err("Already at the last level in that direction.".into());
+    }
+    Ok(vars[next as usize].0)
+}
+
+fn list_row(
+    key: usize,
+    slot: u64,
+    bits: u32,
+    id: u32,
+    qty: u64,
+    dur: u64,
+    equipped: bool,
+) -> ItemRow {
     let kind = type_name(bits);
     let (icon, has_icon) = icon_for_id(&kind, id);
+    let variant = variant_label(&kind, id);
     ItemRow {
+        equipped,
+        marked: false,
+        variant: variant.into(),
         key: key as i32,
         slot: slot as i32,
         name: item_name(bits, id).into(),
@@ -356,6 +424,7 @@ fn inventory_rows(data: &[u8], kind: &str, search: &str) -> (Vec<ItemRow>, usize
         return (Vec::new(), 0, String::new());
     };
     let items = v.as_array().cloned().unwrap_or_default();
+    let equipped = save_lib::port::equipped_slots(data).unwrap_or_default();
     let mut rows = Vec::new();
     for obj in &items {
         let bits = attr_u64(obj, "item_type") as u32;
@@ -370,6 +439,7 @@ fn inventory_rows(data: &[u8], kind: &str, search: &str) -> (Vec<ItemRow>, usize
             id,
             attr_u64(obj, "quantity"),
             attr_u64(obj, "durability"),
+            equipped.contains(&(attr_u64(obj, "slot") as u32)),
         ));
     }
     let mut info = format!("showing {} of {} items", rows.len(), items.len());
@@ -424,10 +494,23 @@ fn storage_rows(data: &[u8], kind: &str, search: &str) -> (Vec<ItemRow>, usize, 
             id,
             attr_u64(obj, "quantity"),
             attr_u64(obj, "durability"),
+            false,
         ));
     }
     let info = format!("showing {} of {} entries", rows.len(), items.len());
     (rows, items.len(), info)
+}
+
+fn marked_keys(model: &ModelRc<ItemRow>) -> Vec<usize> {
+    model
+        .iter()
+        .filter(|r| r.marked)
+        .map(|r| r.key as usize)
+        .collect()
+}
+
+fn row_by_key(model: &ModelRc<ItemRow>, key: i32) -> Option<ItemRow> {
+    model.iter().find(|r| r.key == key)
 }
 
 /// Rebuilds both lists with the current filters.
@@ -1580,6 +1663,25 @@ fn cli_main(cli: Cli, path: &str) -> Result<(), String> {
             forget(&data, &ids)?
         }
         Some(Commands::SetInv { record, qty, dur }) => edit_inventory(&data, record, &qty, &dur)?,
+        Some(Commands::DelInv { records }) => save_lib::port::remove_inventory_items(&data, &records)?,
+        Some(Commands::DelBox { slots }) => save_lib::port::remove_storage_items(&data, &slots)?,
+        Some(Commands::InvLevel { record, delta }) => {
+            let v = save_lib::port::parse_inventory(bytes_json(&data))?;
+            let obj = v.get(record).ok_or("no such inventory record")?;
+            let (bits, id) = (attr_u64(obj, "item_type") as u32, attr_u64(obj, "item_id") as u32);
+            let new_id = step_variant_id(bits, id, delta)?;
+            println!("{} -> {}", item_name(bits, id), item_name(bits, new_id));
+            save_lib::port::set_inventory_item_id(&data, record, new_id)?
+        }
+        Some(Commands::BoxLevel { slot, delta }) => {
+            let v = save_lib::port::parse_storage_box(bytes_json(&data))?;
+            let list = v.get("$tuple").and_then(|t| t.get(0)).and_then(Value::as_array).cloned().unwrap_or_default();
+            let obj = list.iter().find(|o| attr_u64(o, "slot") as usize == slot).ok_or("no such storage entry")?;
+            let (bits, id) = (attr_u64(obj, "item_type") as u32, attr_u64(obj, "item_id") as u32);
+            let new_id = step_variant_id(bits, id, delta)?;
+            println!("{} -> {}", item_name(bits, id), item_name(bits, new_id));
+            save_lib::port::set_storage_item_id(&data, slot, new_id)?
+        }
         Some(Commands::SetBox { slot, qty, dur }) => edit_storage(&data, slot, &qty, &dur)?,
         Some(Commands::SetSouls { value }) => edit_souls(&data, value)?,
         Some(Commands::SetClass { class }) => edit_class(&data, &class)?,
@@ -1778,6 +1880,142 @@ fn gui_main(path: Option<String>, tab: Option<i32>) -> Result<(), String> {
         apply_edit(&win, &s, &format!("Inventory slot {slot} updated"), |d| {
             edit_inventory(d, record as i64, &qty, &dur)
         });
+    });
+
+    let weak = window.as_weak();
+    let s = sess.clone();
+    window.on_delete_inv(move |record| {
+        let Some(win) = weak.upgrade() else { return };
+        let mut keys = marked_keys(&win.get_items());
+        if keys.is_empty() && record >= 0 {
+            keys.push(record as usize);
+        }
+        if keys.is_empty() {
+            return;
+        }
+        let msg = if keys.len() == 1 {
+            format!("Deleted {}", win.get_inv_sel_label())
+        } else {
+            format!("Deleted {} inventory items", keys.len())
+        };
+        if apply_edit(&win, &s, &msg, |d| {
+            save_lib::port::remove_inventory_items(d, &keys)
+        }) {
+            win.set_inv_sel_key(-1);
+            win.set_inv_marked(0);
+        }
+    });
+
+    let weak = window.as_weak();
+    let s = sess.clone();
+    window.on_delete_box(move |slot| {
+        let Some(win) = weak.upgrade() else { return };
+        let mut keys = marked_keys(&win.get_box_items());
+        if keys.is_empty() && slot >= 0 {
+            keys.push(slot as usize);
+        }
+        if keys.is_empty() {
+            return;
+        }
+        let msg = if keys.len() == 1 {
+            format!("Deleted {}", win.get_box_sel_label())
+        } else {
+            format!("Deleted {} storage entries", keys.len())
+        };
+        if apply_edit(&win, &s, &msg, |d| {
+            save_lib::port::remove_storage_items(d, &keys)
+        }) {
+            win.set_box_sel_key(-1);
+            win.set_box_marked(0);
+        }
+    });
+
+    let weak = window.as_weak();
+    window.on_mark_row(move |list, index, sel_key| {
+        let Some(win) = weak.upgrade() else { return };
+        let model = if list == 1 { win.get_items() } else { win.get_box_items() };
+        let none_marked = marked_keys(&model).is_empty();
+        if none_marked && sel_key >= 0 {
+            // the plain-clicked row becomes the first member of the multi-selection
+            for i in 0..model.row_count() {
+                if let Some(mut r) = model.row_data(i)
+                    && r.key == sel_key
+                    && i != index as usize
+                {
+                    r.marked = true;
+                    model.set_row_data(i, r);
+                }
+            }
+        }
+        if let Some(mut r) = model.row_data(index as usize) {
+            r.marked = !r.marked;
+            model.set_row_data(index as usize, r);
+        }
+        let n = marked_keys(&model).len() as i32;
+        if list == 1 { win.set_inv_marked(n) } else { win.set_box_marked(n) }
+    });
+
+    let weak = window.as_weak();
+    window.on_clear_marks(move |list| {
+        let Some(win) = weak.upgrade() else { return };
+        let model = if list == 1 { win.get_items() } else { win.get_box_items() };
+        for i in 0..model.row_count() {
+            if let Some(mut r) = model.row_data(i)
+                && r.marked
+            {
+                r.marked = false;
+                model.set_row_data(i, r);
+            }
+        }
+        if list == 1 { win.set_inv_marked(0) } else { win.set_box_marked(0) }
+    });
+
+    let weak = window.as_weak();
+    let s = sess.clone();
+    window.on_step_inv_variant(move |record, delta| {
+        let Some(win) = weak.upgrade() else { return };
+        let Some(row) = row_by_key(&win.get_items(), record) else { return };
+        let bits = type_bits(&row.kind).unwrap_or(0);
+        let new_id = match step_variant_id(bits, row.item_id as u32, delta) {
+            Ok(id) => id,
+            Err(e) => return win.set_status(e.into()),
+        };
+        let name = item_name(bits, new_id);
+        if apply_edit(&win, &s, &format!("Slot {} is now {name}", row.slot), |d| {
+            save_lib::port::set_inventory_item_id(d, record as usize, new_id)
+        }) && let Some(r) = row_by_key(&win.get_items(), record)
+        {
+            win.set_inv_sel_label(
+                format!(
+                    "Slot {}:  {}{}",
+                    r.slot,
+                    r.name,
+                    if r.equipped { "  (equipped)" } else { "" }
+                )
+                .into(),
+            );
+            win.set_inv_variant(r.variant.clone());
+        }
+    });
+
+    let weak = window.as_weak();
+    let s = sess.clone();
+    window.on_step_box_variant(move |slot, delta| {
+        let Some(win) = weak.upgrade() else { return };
+        let Some(row) = row_by_key(&win.get_box_items(), slot) else { return };
+        let bits = type_bits(&row.kind).unwrap_or(0);
+        let new_id = match step_variant_id(bits, row.item_id as u32, delta) {
+            Ok(id) => id,
+            Err(e) => return win.set_status(e.into()),
+        };
+        let name = item_name(bits, new_id);
+        if apply_edit(&win, &s, &format!("Box {slot} is now {name}"), |d| {
+            save_lib::port::set_storage_item_id(d, slot as usize, new_id)
+        }) && let Some(r) = row_by_key(&win.get_box_items(), slot)
+        {
+            win.set_box_sel_label(format!("Box {}:  {}", r.slot, r.name).into());
+            win.set_box_variant(r.variant.clone());
+        }
     });
 
     let weak = window.as_weak();
